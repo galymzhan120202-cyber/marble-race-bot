@@ -339,7 +339,9 @@ function fitCanvas(reframe=true) {
   if(!state.sim||state.screen!=="race")return;
   const [w,h]=SIM_KINDS[state.sim.kind].size(state.sim),rect=$("race-stage").getBoundingClientRect();
   const worldH=state.sim.worldH||state.sim.geo.imgH;
-  state.sim.viewportH=Math.min(worldH,state.sim.defaultViewportH||h,Math.max(360,w*rect.height/Math.max(1,rect.width)));
+  // Tall phone stages may show more maze instead of letterboxing the canvas.
+  const viewCap=state.sim.kind==="race"?worldH:(state.sim.defaultViewportH||h);
+  state.sim.viewportH=Math.min(worldH,viewCap,Math.max(360,w*rect.height/Math.max(1,rect.width)));
   state.sim.cameraY=Math.max(0,Math.min(worldH-state.sim.viewportH,state.sim.cameraY));
   const viewH=state.sim.viewportH,scale=Math.min(rect.width/w,rect.height/viewH);
   const dpr=frameBudget.rasterScale(w*scale,viewH*scale,window.devicePixelRatio||1);
