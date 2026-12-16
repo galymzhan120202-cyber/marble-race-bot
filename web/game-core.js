@@ -259,6 +259,9 @@ const MAZE_ARENAS = [
   {id:"pulse_grid", name:"Pulse Grid", description:"Parallel sprints meet staggered crossovers.", accent:"#98e46e", icon:"▥",isNew:true},
 ];
 
+const MAZE_ROW_SCALE = {classic:1, open_rooms:1.2, switchback:.6, crossroads:1.4, aurora_loops:{s:1,m:.78,l:.8}, pulse_grid:1.25};
+const rowScale=(kind,size)=>{const s=MAZE_ROW_SCALE[kind]??1;return typeof s==="number"?s:(s[size]??1);};
+
 function buildMazeLayout(cols, rows, rng, kind){
   if(kind==='aurora_loops'){
     const openRight=Array.from({length:rows},()=>Array(cols-1).fill(true));
@@ -322,7 +325,9 @@ function buildRace(seed, roster, arenaSize, arenaKind="classic"){
   const preset = ARENA_PRESETS[arenaSize] || ARENA_PRESETS.m;
   const n = roster.length;
   const cols = preset.cols;
-  const rows = Math.max(10, Math.min(22, preset.rowsBase + Math.floor((n-6)/2)));
+  // Layouts drain at different rates; scale their height so every arena
+  // lands near the same race length for a given size (seed-batch audit).
+  const rows = Math.max(8, Math.min(28, Math.round((preset.rowsBase + Math.floor((n-6)/2))*rowScale(arenaKind,arenaSize))));
 
   // Keep all 32 seed bits: floating multiplication loses low bits for large seeds.
   const mazeRng = makeRng(Math.imul(seed,2654435761) >>> 0);
@@ -933,6 +938,7 @@ const DROP_ARENA_GATES = {
   diamond_drift:[.12,.44,.77,.92],pinwheel_pass:[.08,.25,.42,.59,.75,.92],
 };
 const DROP_GRAVITY = 1600;
+const DROP_SUBSTEPS = 2;
 const DROP_PEG_E = 0.88, DROP_RACER_E = 0.85, DROP_WALL_E = 0.8;
 
 function dropPegKeep(kind, rowI, x, cx, trackW, colSpacing, progress){
@@ -1053,13 +1059,17 @@ function stepDrop(drop, tSec){
   drop.step++;
   const {racers, pegs, blades, left, right, racerRadius, pegRadius, finishY} = drop;
   const active=racers.filter(r=>r.active), previousY=new Map(active.map(r=>[r,r.y]));
-  for (const b of blades) b.angle += b.angularVel*DT;
+  // Free fall covers ~0.8 of the peg contact distance per 120 Hz step;
+  // substeps halve that so fast bodies cannot squeeze past pegs or blades.
+  for (let sub=0;sub<DROP_SUBSTEPS;sub++){
+  const h=DT/DROP_SUBSTEPS;
+  for (const b of blades) b.angle += b.angularVel*h;
 
   for (const rc of racers){
     if (!rc.active) continue;
-    rc.vy += DROP_GRAVITY*DT;
-    rc.vx *= Math.pow(0.999,DT); rc.vy *= Math.pow(0.999,DT);
-    rc.x += rc.vx*DT; rc.y += rc.vy*DT;
+    rc.vy += DROP_GRAVITY*h;
+    rc.vx *= Math.pow(0.999,h); rc.vy *= Math.pow(0.999,h);
+    rc.x += rc.vx*h; rc.y += rc.vy*h;
 
     if (rc.x-racerRadius < left){
       registerImpact(drop,rc,tSec,left,rc.y,1,0,Math.max(0,-rc.vx),"wall");
@@ -1103,7 +1113,7 @@ function stepDrop(drop, tSec){
         rc.vx -= (1+DROP_PEG_E)*vn*nx;
         rc.vy -= (1+DROP_PEG_E)*vn*ny;
         if(Math.abs(vn)>40) rc.obstacleContacts.add(b);
-        rc.angularVel += 6;
+        if(vn<0) rc.angularVel += 6;
         registerImpact(drop,rc,tSec,px,py,nx,ny,Math.abs(vn),"blade");
       }
     }
@@ -1125,6 +1135,7 @@ function stepDrop(drop, tSec){
         registerImpact(drop,ra,tSec,(ra.x+rb.x)/2,(ra.y+rb.y)/2,-nx,-ny,Math.abs(van),"racer",rb);
       }
     }
+  }
   }
   for (const rc of racers){
     if(!rc.active) continue;

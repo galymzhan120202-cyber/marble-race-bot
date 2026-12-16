@@ -11,8 +11,8 @@ test('race links preserve all inputs and reject incompatible or malformed links'
   assert.deepEqual(session.decode(session.encode(config)),config);
   for(const c of [{...config,seed:-1},{...config,seed:2**32},{...config,roster:[6,6]},
     {...config,youIdx:99},{...config,arena:'missing'},{...config,finishTarget:9}]) assert.equal(session.encode(c),null);
-  for(const text of ['', '2~race',session.encode(config).replace(/^2/,'1'),session.encode(config)+'~extra',
-    '2~race~crossroads~m~NaN~6~6.1~1','2~race~crossroads~m~f~6~6.6~1', '<script>']) assert.equal(session.decode(text),null);
+  for(const text of ['', '3~race',session.encode(config).replace(/^3/,'2'),session.encode(config)+'~extra',
+    '3~race~crossroads~m~NaN~6~6.1~1','3~race~crossroads~m~f~6~6.6~1', '<script>']) assert.equal(session.decode(text),null);
 });
 
 test('cup rotates three distinct arenas and preserves the entrant set and selected racer',()=>{

@@ -3,7 +3,7 @@
 // Seeded race links and cup scoring are independent of the DOM and clock.
 // Bump this version when a physics change makes old race links incompatible.
 const GameSession = (() => {
-  const VERSION = 2;
+  const VERSION = 3;
   function validate(input) {
     if (!input || typeof input !== "object") return null;
     const {seed, roster, youIdx, mode, arenaSize, arena} = input;

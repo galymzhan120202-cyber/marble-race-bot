@@ -82,3 +82,6 @@ dialog{background:#1b202a;border-color:#475363}dialog h2{font:38px var(--display
  .discovery-card .mode-card-copy>span{font-size:10px}
 }
 body[data-motion=reduced] *,body[data-motion=reduced] *::before,body[data-motion=reduced] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+/* viewport-fit=cover lets the page run under notches and the home bar; keep controls inside the safe area. */
+body{padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0)}
+@media(max-width:760px){.launch-bar{bottom:calc(10px + env(safe-area-inset-bottom,0px))}}
