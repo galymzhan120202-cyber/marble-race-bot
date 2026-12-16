@@ -1522,7 +1522,11 @@ BATTLE_ZONE_SHRINK_START_FRAC = 0.15  # of max_seconds: the storm starts advanci
 BATTLE_ZONE_SHRINK_END_FRAC = 0.85  # storm reaches its final boundary
 BATTLE_ZONE_MIN_HALF_WIDTH_CELLS = 1.5  # how narrow the left/right walls can close to
 BATTLE_ZONE_END_MARGIN_ROWS = 2  # rows of headroom always left above the finish
-BATTLE_STORM_KILL_SECONDS = 2.5  # continuous time outside the safe funnel that's fatal
+BATTLE_STORM_KILL_SECONDS = 2.5  # time in the storm without escape progress that's fatal
+# A storm row can turn a racer's area into a pocket whose only exit runs
+# 10+ cells back through the storm; racers shortening that route keep
+# their clock reset, but total exposure stays bounded by this cap.
+BATTLE_STORM_MAX_EXPOSURE_SECONDS = 8.0
 
 
 def _place_pickups(open_right, open_down, cols, rows, rng, k):
@@ -1554,7 +1558,8 @@ def simulate_battle(w, h, seed, fps=24, max_seconds=32, min_seconds=14, n_racers
     """Race and combat inside a maze overtaken by a descending storm.
 
     The danger boundary is passable so racers can escape through real maze
-    passages. Continuous exposure for BATTLE_STORM_KILL_SECONDS eliminates
+    passages. BATTLE_STORM_KILL_SECONDS in the storm without shortening the
+    escape route (or BATTLE_STORM_MAX_EXPOSURE_SECONDS in total) eliminates
     a racer; returning to safety resets the timer. Finish first or outlast
     the field. Resolve immediately when only one racer remains.
     """
@@ -1600,7 +1605,21 @@ def simulate_battle(w, h, seed, fps=24, max_seconds=32, min_seconds=14, n_racers
     shrink_start = BATTLE_ZONE_SHRINK_START_FRAC * max_seconds
     shrink_end = BATTLE_ZONE_SHRINK_END_FRAC * max_seconds
     shrink_dur = max(0.001, shrink_end - shrink_start)
-    top_end_y = bottom - geo.cell * BATTLE_ZONE_END_MARGIN_ROWS
+    # Maze routes can climb, so the rows below the storm's resting line may
+    # only reach the finish through the storm. Rest the storm on the lowest
+    # row whose safe region still connects every cell to the finish.
+    def _safe_region_connected(first_row):
+        seen = {finish_cell}
+        queue = deque([finish_cell])
+        while queue:
+            for cell in open_neighbors(*queue.popleft(), open_right, open_down, cols, rows):
+                if cell[0] >= first_row and cell not in seen:
+                    seen.add(cell)
+                    queue.append(cell)
+        return len(seen) == (rows - first_row) * cols
+    end_row = next(row for row in range(rows - BATTLE_ZONE_END_MARGIN_ROWS, -1, -1)
+                   if _safe_region_connected(row))
+    top_end_y = top + end_row * geo.cell
     # Left/right no longer narrow — see _zone_state docstring for why.
     half_w_start = (right - left) / 2
 
@@ -1670,8 +1689,12 @@ def simulate_battle(w, h, seed, fps=24, max_seconds=32, min_seconds=14, n_racers
     eliminated = [False] * n_racers
     active = [True] * n_racers
     flying_until = [0] * n_racers
-    outside_zone_steps = [0] * n_racers
+    outside_zone_steps = [0] * n_racers  # storm kill clock shown in the HUD
+    storm_total_steps = [0] * n_racers
+    storm_best_escape = [None] * n_racers
+    storm_stall_steps = [0] * n_racers
     BATTLE_STORM_KILL_STEPS = int(BATTLE_STORM_KILL_SECONDS * PHYSICS_HZ)
+    BATTLE_STORM_MAX_STEPS = int(BATTLE_STORM_MAX_EXPOSURE_SECONDS * PHYSICS_HZ)
     last_cell = list(spawn_cells)
     target = [geo.cell_center(*last_cell[i]) for i in range(n_racers)]
     winner_idx_box = [None]
@@ -1957,7 +1980,15 @@ def simulate_battle(w, h, seed, fps=24, max_seconds=32, min_seconds=14, n_racers
             outside_zone = x < s_left or x > s_right or y < top_y
             if outside_zone:
                 _battle_recompute_target(i)
-                outside_zone_steps[i] += 1
+                storm_total_steps[i] += 1
+                escape = escape_routes.distances(top_y + geo.racer_radius)[r][c]
+                if escape is not None and (storm_best_escape[i] is None or escape < storm_best_escape[i]):
+                    storm_best_escape[i] = escape
+                    storm_stall_steps[i] = 0
+                else:
+                    storm_stall_steps[i] += 1
+                outside_zone_steps[i] = max(storm_stall_steps[i],
+                    storm_total_steps[i] - (BATTLE_STORM_MAX_STEPS - BATTLE_STORM_KILL_STEPS))
                 if outside_zone_steps[i] >= BATTLE_STORM_KILL_STEPS:
                     # Bound continuous exposure even if no safe route
                     # remains. Elimination uses the same event/result path
@@ -1965,7 +1996,8 @@ def simulate_battle(w, h, seed, fps=24, max_seconds=32, min_seconds=14, n_racers
                     _eliminate(i, step_counter["n"], reason="storm")
                     continue
             else:
-                outside_zone_steps[i] = 0
+                outside_zone_steps[i] = storm_total_steps[i] = storm_stall_steps[i] = 0
+                storm_best_escape[i] = None
             waypoint = motion_recovery.waypoint(i, step_counter["n"], geo, last_cell[i],
                 bodies, active, open_right, open_down, target[i])
             tx, ty = _corridor_waypoint(geo, last_cell[i], (x, y), waypoint, space)
@@ -2143,6 +2175,7 @@ def simulate_battle(w, h, seed, fps=24, max_seconds=32, min_seconds=14, n_racers
         "steps_per_frame": steps_per_frame,
         "zone_state_fn": _zone_state,
         "zone_bounds": (top, bottom),
+        "maze": (open_right, open_down, finish_cell),
         "max_seconds": max_seconds,
         "fps": fps,
         "w": w,

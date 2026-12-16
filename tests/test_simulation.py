@@ -131,3 +131,22 @@ def test_video_frames_audio_and_frozen_finale(run, build):
 def test_invalid_parameters_fail_before_physics(run, kwargs):
     with pytest.raises(ValueError):
         run(360,640,1,**kwargs)
+
+
+
+@pytest.mark.parametrize('seed', [4, 52, 153, 283, 292])
+def test_storm_resting_line_never_cuts_the_finish_route(seed):
+    # Maze routes can climb: resting the storm a fixed two rows up left
+    # pockets whose only finish route ran back through it (seed 4).
+    race = sim.simulate_battle(1080, 1920, seed, fps=24, n_racers=2+seed%7, min_seconds=14, max_seconds=32)
+    open_right, open_down, finish = race['maze']
+    geo = race['geo']
+    rest_y = race['zone_state_fn'](race['max_seconds'])[0]
+    first_row = round((rest_y - geo.top_border) / geo.cell)
+    seen, queue = {finish}, [finish]
+    while queue:
+        for cell in sim.open_neighbors(*queue.pop(), open_right, open_down, geo.cols, geo.rows):
+            if cell[0] >= first_row and cell not in seen:
+                seen.add(cell); queue.append(cell)
+    assert len(seen) == (geo.rows - first_row) * geo.cols
+    assert race['result_reason'] != 'timeout'
