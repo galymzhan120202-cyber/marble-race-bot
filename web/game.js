@@ -349,6 +349,7 @@ function fitCanvas(reframe=true) {
   canvas.width=Math.max(1,Math.round(w*scale*dpr));canvas.height=Math.max(1,Math.round(viewH*scale*dpr));
   cctx.setTransform(canvas.width/w,0,0,canvas.height/viewH,0,0);
   canvas.dataset.quality=String(frameBudget.tier);
+  state.sim.cameraZoomIntensity=w*scale<560?.3:1;
   if(reframe)frameCamera();
   drawCurrent();
 }

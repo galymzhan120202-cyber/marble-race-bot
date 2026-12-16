@@ -54,7 +54,10 @@ const RacePresentation = (() => {
     const closeRace=active.length>1&&Math.abs(distance(active[0])-distance(active[1]))<(sim.geo?2:100);
     const impact=target.impact,hit=impact&&now-impact.born<.25&&impact.intensity>.55;
     const mode=nearFinish?'finish':now-director.leadAt<1.1?'lead-change':hit?'impact':closeRace?'close-race':'cruise';
-    const wanted=mode==='finish'?1.12:mode==='lead-change'?1.07:mode==='impact'?1.045:mode==='close-race'?1.035:1;
+    // Narrow stages already show the whole maze small; a full cinematic
+    // crop there hides its edge walls, so scale the push-in down.
+    const push=mode==='finish'?.12:mode==='lead-change'?.07:mode==='impact'?.045:mode==='close-race'?.035:0;
+    const wanted=1+push*(sim.cameraZoomIntensity??1);
     const blend=1-Math.exp(-Math.min(.05,Math.max(0,dt))*4.5),pose=renderPose(sim,target);
     director.zoom+=(wanted-director.zoom)*blend;
     director.centerX+=(pose.x-director.centerX)*blend;

@@ -86,3 +86,14 @@ body[data-motion=reduced] *,body[data-motion=reduced] *::before,body[data-motion
 body{padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0)}
 @media(max-width:760px){.launch-bar{bottom:calc(10px + env(safe-area-inset-bottom,0px))}}
 dialog{overscroll-behavior:contain}
+/* Motion toggle: speed trails drop away when motion is reduced. */
+.motion-icon{display:block;flex-shrink:0}.motion-button[aria-pressed=true] .motion-trail{opacity:.25}
+/* Keep the course radar in the first desktop viewport: standings, radar, then notes. */
+.race-sidebar>.course-panel{order:1}.race-sidebar>.race-note{order:2}.race-sidebar>.keyboard-note{order:3}
+@media(min-width:761px){.standing{padding-block:6px}}
+/* Phones: the event line already carries the status, so give its row to the track. */
+@media(max-width:760px){
+ body[data-screen=race] .track-topline{display:none}
+ #race-stage{height:clamp(270px,calc(100dvh - 262px),640px)}
+ body:has(#cup-strip:not([hidden])) #race-stage{height:clamp(250px,calc(100dvh - 347px),570px)}
+}
