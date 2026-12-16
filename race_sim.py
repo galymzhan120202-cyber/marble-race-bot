@@ -792,8 +792,9 @@ def draw_maze_background(geo, open_right, open_down, finish_col, theme, spawn_ce
                             geo.finish_depth*.24, geo.cell/6)
         fin_font = get_font(int(geo.cell * 0.32))
         ftext = "FINISH"
-        ftw = d.textlength(ftext, font=fin_font)
-        d.text((left + (right - left) / 2 - ftw / 2, bottom + geo.finish_depth * 0.66), ftext,
+        # Centre the label between the stripe and the bottom wall, which
+        # otherwise covers the lower half of the glyphs.
+        d.text((left + (right - left) / 2, bottom + geo.finish_depth * 0.76), ftext, anchor="mm",
                font=fin_font, fill=(255, 255, 255, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
 
         d.rectangle([left, top, right, top+geo.wall_thickness], fill=(*pad_color, 255))
@@ -2754,8 +2755,6 @@ def build_drop_clip(race):
     top_y, track_h, finish_y = race["top_y"], race["track_h"], race["finish_y"]
     blades = race["blades"]
     racer_radius = race["racer_radius"]
-    track_img = draw_drop_background(race)
-    track_img_h = track_img.height
     arena_style = DROP_ARENA_STYLES[race.get("arena_kind", "classic_plinko")]
 
     ICON_SIZE = int(racer_radius * 2.4)
@@ -2763,6 +2762,8 @@ def build_drop_clip(race):
 
     HUD_MARGIN = _video_hud_height(w, h)
     viewport_h = h - HUD_MARGIN
+    track_img = _with_shorts_footer(draw_drop_background(race), viewport_h)
+    track_img_h = track_img.height
 
     camera_tops = _camera_positions(race, track_img_h, viewport_h, average=False)
     motion = VideoMotion(race, camera_tops, viewport_h, PHYSICS_HZ)
@@ -2871,6 +2872,23 @@ def _fit_text_font(text, font, max_w):
     while _TEXT_PROBE.textlength(text, font=font) > max_w and font.size > 8:
         font = get_font(max(8, font.size - 2))
     return font
+
+
+SHORTS_FOOTER_FRAC = 0.25  # YouTube Shorts covers the bottom of the frame with its caption
+
+
+def _with_shorts_footer(track_img, viewport_h, fill=None):
+    """Extend the track below its finish (a solid fill, or its last row
+    repeated) so the camera can lift the finish line clear of the Shorts
+    caption overlay."""
+    pad = int(viewport_h * SHORTS_FOOTER_FRAC)
+    out = Image.new(track_img.mode, (track_img.width, track_img.height + pad),
+                    (*fill, 255) if fill else 0)
+    out.paste(track_img, (0, 0))
+    if not fill:
+        edge = track_img.crop((0, track_img.height - 1, track_img.width, track_img.height))
+        out.paste(edge.resize((track_img.width, pad)), (0, track_img.height))
+    return out
 
 
 def _camera_positions(race, world_h, viewport_h, lead_frac=0.36, average=False):
@@ -3177,6 +3195,7 @@ def build_race_clip(race):
 
     HUD_MARGIN = _video_hud_height(w, h)
     viewport_h = h - HUD_MARGIN
+    maze_img = _with_shorts_footer(maze_img, viewport_h, theme["border_a"])
     maze_img_h = maze_img.height
 
     camera_tops = _camera_positions(race, maze_img_h, viewport_h, average=False)
@@ -3258,6 +3277,7 @@ def build_battle_clip(race):
 
     HUD_MARGIN = _video_hud_height(w, h)
     viewport_h = h - HUD_MARGIN
+    maze_img = _with_shorts_footer(maze_img, viewport_h, theme["border_a"])
     maze_img_h = maze_img.height
 
     camera_tops = _camera_positions(race, maze_img_h, viewport_h, average=True)
@@ -3312,6 +3332,10 @@ def build_battle_clip(race):
             img.alpha_composite(danger)
             d = ImageDraw.Draw(img, "RGBA")
             boundary_y = top_y - crop_top + HUD_MARGIN
+            # The camera follows racers below an advancing storm; once it
+            # leaves the frame, a warning edge keeps the threat visible.
+            storm_rows_above = (max(1, round((crop_top - top_y) / geo.cell))
+                                if boundary_y <= HUD_MARGIN and top_y > zone_top + 1 else None)
             if HUD_MARGIN < boundary_y < h:
                 d.line((s_left, boundary_y, s_right, boundary_y), fill=(255, 93, 90, 255),
                        width=max(2, int(w * 0.005)))
@@ -3347,6 +3371,18 @@ def build_battle_clip(race):
 
         if not in_intro:
             motion.apply_camera(img, idx, crop_top, HUD_MARGIN)
+            if storm_rows_above:
+                band = int(h * 0.045)
+                glow = Image.new("RGBA", (w, band), (0, 0, 0, 0))
+                gd = ImageDraw.Draw(glow)
+                for row in range(band):
+                    gd.line((0, row, w, row), fill=(200, 30, 30, int(150 * (1 - row / band) ** 1.6)))
+                img.alpha_composite(glow, (0, HUD_MARGIN))
+                ImageDraw.Draw(img, "RGBA").text(
+                    (w / 2, HUD_MARGIN + band * 0.42),
+                    f"▲ STORM {storm_rows_above} ROW{'S' if storm_rows_above != 1 else ''} ABOVE",
+                    font=get_font(max(10, int(h * 0.016))), anchor="mm", fill=(255, 245, 235, 255),
+                    stroke_width=2, stroke_fill=(111, 24, 34, 255))
             _draw_race_events(img, race, idx, crop_top, HUD_MARGIN, views[idx])
         _draw_video_hud(img, race, st, "BATTLE ROYALE", accent, in_intro, idx >= finale_start and not in_intro, views[idx])
         if in_intro:
