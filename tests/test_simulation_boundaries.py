@@ -135,10 +135,11 @@ def test_partial_frame_does_not_reemit_previous_interval_bumps(monkeypatch, run)
 
 
 def test_real_finish_before_fractional_time_limit_is_not_lost():
+    # Seed 0 on spiral first finishes at step 1981 (five-column maze).
     race = sim.simulate_race(1080, 1920, 0, n_racers=4,
-                            min_seconds=0, max_seconds=1951.1 / sim.PHYSICS_HZ, arena_kind="spiral")
+                            min_seconds=0, max_seconds=1981.1 / sim.PHYSICS_HZ, arena_kind="spiral")
     assert race["winner_finished"]
-    assert race["frames"][-1]["step"] == 1951
+    assert race["frames"][-1]["step"] == 1981
     assert not race["frames"][-1]["active"][race["winner_idx"]]
     assert race["finish_frame_flags"]
 

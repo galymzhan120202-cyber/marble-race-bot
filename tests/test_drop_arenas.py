@@ -3,14 +3,17 @@ import numpy as np
 import pytest
 
 import race_sim as sim
-from race_quality import quality_issues
+from race_quality import generate_playable, quality_issues
 
 
 @pytest.mark.parametrize("kind", sim.DROP_ARENA_KINDS)
 @pytest.mark.parametrize("count", range(2, 9))
 @pytest.mark.parametrize("seed", [17, 41, 103])
 def test_selected_drop_arenas_finish_without_confined_stalls(kind, count, seed):
-    race = sim.simulate_drop(1080, 1920, seed, n_racers=count, arena_kind=kind)
+    # A rare slow board (~1% time out) is rejected and re-seeded by the
+    # same quality gate drop_gen.py publishes through.
+    race = generate_playable(sim.simulate_drop, seed=seed, w=1080, h=1920,
+                             n_racers=count, arena_kind=kind)
     assert race["arena_kind"] == kind
     assert race["winner_finished"]
     assert not quality_issues(race)

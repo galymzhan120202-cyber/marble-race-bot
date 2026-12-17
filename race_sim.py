@@ -893,7 +893,7 @@ ROWS = 26
 # that fits the requested video width — this is what lets simulate_race
 # adapt to any aspect ratio (portrait Shorts vs. landscape Tournament video)
 # instead of always carving the same fixed 6-wide maze into a wider frame.
-TARGET_CELL_PX = 165
+TARGET_CELL_PX = 196  # five columns at 1080 px: larger, more legible racers on phones
 
 WALL_TYPE = 0
 RACER_TYPE_BASE = 10
@@ -1530,6 +1530,31 @@ BATTLE_STORM_KILL_SECONDS = 2.5  # time in the storm without escape progress tha
 BATTLE_STORM_MAX_EXPOSURE_SECONDS = 8.0
 
 
+def _open_downhill_routes(open_right, open_down, cols, rows, finish_col, rng):
+    """Give every cell a finish route that never climbs.
+
+    The battle storm descends from the top. In tree mazes a cell's only
+    route can climb back through it, so a storm row could seal racers in
+    a pocket. Each horizontal run of open cells gets at least one opening
+    downward, and the bottom row is joined to the finish column.
+    """
+    def runs(r):
+        start = 0
+        for c in range(cols):
+            if c == cols - 1 or not open_right[r][c]:
+                yield list(range(start, c + 1))
+                start = c + 1
+    for r in range(rows - 1):
+        for run in runs(r):
+            if not any(open_down[r][c] for c in run):
+                open_down[r][rng.choice(run)] = True
+    last = rows - 1
+    for c in range(finish_col):
+        open_right[last][c] = True
+    for c in range(finish_col, cols - 1):
+        open_right[last][c] = True
+
+
 def _place_pickups(open_right, open_down, cols, rows, rng, k):
     """Scatter k weapon pickups on junction/room cells (>=2 open neighbors,
     so they sit somewhere reachable from more than one direction), spread
@@ -1595,6 +1620,8 @@ def simulate_battle(w, h, seed, fps=24, max_seconds=32, min_seconds=14, n_racers
     open_right, open_down = generate_structured_maze(structure_kind, cols, rows, maze_rng, n_racers)
     finish_col = maze_rng.randrange(cols)
     finish_cell = (rows - 1, finish_col)
+    _open_downhill_routes(open_right, open_down, cols, rows, finish_col,
+                          random.Random(f"{seed}:downhill"))
     dist_field = finish_routes(open_right, open_down, cols, rows, finish_cell, n_racers)
     spawn_cells = balanced_spawn_cells(dist_field, cols, rows, n_racers, seed)
     maze_img = draw_maze_background(geo, open_right, open_down, finish_col, theme, spawn_cells)
@@ -2450,6 +2477,12 @@ def simulate_drop(w, h, seed, fps=24, max_seconds=22, min_seconds=8, n_racers=No
     arena_kind = selected_kind if arena_kind is None else arena_kind
     arena_style = DROP_ARENA_STYLES[arena_kind]
     pegs = _build_drop_pegs(arena_kind, peg_rng, left, right, top_y, finish_y, h, racer_radius, peg_radius)
+    # Peg rows stagger from the left rail and blades alternate one spin
+    # direction, which favoured the leftmost lane (classic_plinko, blade_storm).
+    # Mirroring half the boards cancels that bias without changing any layout.
+    mirror = random.Random(f"{seed}:mirror").random() < 0.5
+    if mirror:
+        pegs = [(left + right - px, py, pcolor) for (px, py, pcolor) in pegs]
     for (px, py, _pcolor) in pegs:
         shape = pymunk.Circle(space.static_body, peg_radius, offset=(px, py))
         shape.elasticity = DROP_PEG_ELASTICITY
@@ -2466,9 +2499,9 @@ def simulate_drop(w, h, seed, fps=24, max_seconds=22, min_seconds=8, n_racers=No
         bx = left + track_w * offset[0] if offset else (left + right) / 2
         blen = track_w * len_frac
         bbody = pymunk.Body(body_type=pymunk.Body.KINEMATIC)
-        bbody.position = (bx, by)
+        bbody.position = (left + right - bx if mirror else bx, by)
         bbody.angular_velocity = (1 if bi % 2 == 0 else -1) * peg_rng.uniform(1.4, 2.2)
-        bbody.angular_velocity *= DROP_ARENA_SPIN_SPEED.get(arena_kind, 1.0)
+        bbody.angular_velocity *= DROP_ARENA_SPIN_SPEED.get(arena_kind, 1.0) * (-1 if mirror else 1)
         bshape = pymunk.Segment(bbody, (-blen / 2, 0), (blen / 2, 0), peg_radius * 0.8)
         bshape.elasticity = DROP_PEG_ELASTICITY
         bshape.friction = 0.1
@@ -2765,7 +2798,9 @@ def build_drop_clip(race):
     track_img = _with_shorts_footer(draw_drop_background(race), viewport_h)
     track_img_h = track_img.height
 
-    camera_tops = _camera_positions(race, track_img_h, viewport_h, average=False)
+    # Falling racers chase from above: holding the leader lower in frame
+    # keeps ~70% of the field on screen instead of ~58% (40-seed audit).
+    camera_tops = _camera_positions(race, track_img_h, viewport_h, lead_frac=0.6, average=False)
     motion = VideoMotion(race, camera_tops, viewport_h, PHYSICS_HZ)
     views = motion.presentation(_presentation_states(race, camera_tops, viewport_h))
     accent = arena_style["accent"]
