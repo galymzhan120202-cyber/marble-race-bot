@@ -11,10 +11,11 @@ const GameSession = (() => {
     if (!Array.isArray(roster) || roster.length < 2 || roster.length > 8 ||
         roster.some(i => !Number.isInteger(i) || i < 0 || i >= RACER_POOL.length) ||
         new Set(roster).size !== roster.length || !roster.includes(youIdx)) return null;
-    if (!["race", "drop"].includes(mode) || !["s", "m", "l"].includes(arenaSize)) return null;
-    if (!(mode === "race" ? MAZE_ARENAS : DROP_ARENAS).some(a => a.id === arena)) return null;
+    if (!["race", "drop", "battle"].includes(mode) || !["s", "m", "l"].includes(arenaSize)) return null;
+    if (!(mode === "drop" ? DROP_ARENAS : MAZE_ARENAS).some(a => a.id === arena)) return null;
     const finishTarget = input.finishTarget ?? 1;
-    if (![1, Math.min(3, roster.length)].includes(finishTarget)) return null;
+    // Cups score a podium of three; tournament heats advance the top two.
+    if (!Number.isInteger(finishTarget) || finishTarget < 1 || finishTarget > Math.min(3, roster.length)) return null;
     return {seed, roster:[...roster], youIdx, mode, arenaSize, arena, finishTarget};
   }
   function encode(input) {
@@ -34,7 +35,7 @@ const GameSession = (() => {
     const config = validate(input);
     if (!config) throw new Error("Invalid cup setup");
     const rng = mulberry32(config.seed ^ 0x739a4d21);
-    const alternatives = (config.mode === "race" ? MAZE_ARENAS : DROP_ARENAS).map(a => a.id).filter(id => id !== config.arena);
+    const alternatives = (config.mode === "drop" ? DROP_ARENAS : MAZE_ARENAS).map(a => a.id).filter(id => id !== config.arena);
     for (let i=alternatives.length-1;i>0;i--) { const j=Math.floor(rng()*(i+1)); [alternatives[i],alternatives[j]]=[alternatives[j],alternatives[i]]; }
     const arenas = [config.arena,...alternatives.slice(0,2)];
     const rounds = arenas.map((arena,i) => ({...config, arena, seed:i===0?config.seed:Math.floor(rng()*4294967296),
@@ -54,6 +55,50 @@ const GameSession = (() => {
     const top=Math.max(...cup.scores);
     return top>0?cup.rounds[0].roster.filter(i=>cup.scores[i]===top):[];
   }
+  // A 16-racer bracket like the long-form video: four heats of four, the
+  // top two advance; two semi-final heats; a four-racer final.
+  const TOURNAMENT_ROUNDS = Object.freeze(["ROUND OF 16", "SEMI-FINALS", "FINAL"]);
+  const HEAT_OFFSET = [0, 4, 6];
+  function makeTournament(input) {
+    const config = validate({...input, mode: "race", finishTarget: 1});
+    if (!config) throw new Error("Invalid tournament setup");
+    const rng = mulberry32(config.seed ^ 0x70a7e5);
+    const shuffled = list => {
+      for (let i=list.length-1;i>0;i--) { const j=Math.floor(rng()*(i+1)); [list[i],list[j]]=[list[j],list[i]]; }
+      return list;
+    };
+    const field = shuffled(RACER_POOL.map((_, i) => i));
+    return {
+      id: "tour-" + config.seed.toString(16), pick: config.youIdx, arenaSize: config.arenaSize,
+      arenas: shuffled(MAZE_ARENAS.map(a => a.id)),
+      heatSeeds: Array.from({length: 7}, () => Math.floor(rng() * 4294967296)),
+      rosters: [[0, 1, 2, 3].map(h => field.slice(h*4, h*4+4)), [null, null], [null]],
+      results: [[null, null, null, null], [null, null], [null]],
+    };
+  }
+  function tournamentHeat(t, round, heat) {
+    const roster = t.rosters[round]?.[heat];
+    if (!roster) return null;
+    const index = HEAT_OFFSET[round] + heat, hasPick = roster.includes(t.pick);
+    // Heats without the player's pick are watched, not backed.
+    return {seed: t.heatSeeds[index], roster: [...roster], youIdx: hasPick ? t.pick : roster[0], spectator: !hasPick,
+      mode: "race", arenaSize: t.arenaSize, arena: t.arenas[index % t.arenas.length], finishTarget: round < 2 ? 2 : 1,
+      tournamentId: t.id, tournamentRound: round, tournamentHeat: heat};
+  }
+  function recordTournamentHeat(t, round, heat, advancers) {
+    if (t.results[round]?.[heat] !== null) return false;
+    t.results[round][heat] = [...advancers];
+    if (round < 2 && t.results[round].every(result => result !== null))
+      t.rosters[round+1] = t.rosters[round+1].map((_, k) => [...t.results[round][2*k], ...t.results[round][2*k+1]]);
+    return true;
+  }
+  function nextTournamentHeat(t) {
+    for (let round=0; round<3; round++)
+      for (let heat=0; heat<t.results[round].length; heat++)
+        if (t.results[round][heat] === null) return {round, heat};
+    return null;
+  }
+  function tournamentChampion(t) { return t.results[2][0]?.[0] ?? null; }
   function history(input) {
     if (!Array.isArray(input)) return [];
     const seen=new Set();
@@ -80,5 +125,6 @@ const GameSession = (() => {
     }
     return next;
   }
-  return Object.freeze({VERSION,validate,encode,decode,makeCup,scoreRound,cupLeaders,history,progress});
+  return Object.freeze({VERSION,validate,encode,decode,makeCup,scoreRound,cupLeaders,history,progress,
+    TOURNAMENT_ROUNDS,makeTournament,tournamentHeat,recordTournamentHeat,nextTournamentHeat,tournamentChampion});
 })();

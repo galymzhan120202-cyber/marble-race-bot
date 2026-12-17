@@ -7,7 +7,7 @@ const root=path.resolve(__dirname,'..');
 const source=fs.readFileSync(path.join(root,'web/game-core.js'),'utf8');
 // Evaluate the pure core in this realm: VM proxying Math on every physics
 // operation made the old seeded suite needlessly slow. No DOM is involved.
-const api=new Function(source+'\nreturn {buildRace,stepRace,buildDrop,stepDrop,drawRace,drawDrop,drawSelectedRacerIndicator,recordFinishCrossings,makeRng,buildMazeLayout,RACER_POOL,MAZE_ARENAS,DROP_ARENAS,DROP_ARENA_SPINNERS,wallBlocks,PHYSICS_HZ};')();
+const api=new Function(source+'\nreturn {buildBattle,drawBattle,buildRace,stepRace,buildDrop,stepDrop,drawRace,drawDrop,drawSelectedRacerIndicator,recordFinishCrossings,makeRng,buildMazeLayout,RACER_POOL,MAZE_ARENAS,DROP_ARENAS,DROP_ARENA_SPINNERS,wallBlocks,PHYSICS_HZ};')();
 const roster=n=>api.RACER_POOL.slice(0,n);
 const finite=r=>r.racers.every(p=>[p.x,p.y,p.vx,p.vy,p.angle].every(Number.isFinite));
 
@@ -305,4 +305,37 @@ test('all maze sizes keep camera targets framed across edge seeds and leader cha
     }
     assert.equal(sim.complete,true);
   }
+});
+
+test('battle mode always resolves: a finish or one racer left, never a stalled arena',()=>{
+  for(const arena of api.MAZE_ARENAS) for(const seed of [3,11,29]){
+    const n=2+seed%7,b=api.buildBattle(seed*7919>>>0,roster(n),'m',arena.id);
+    // Every cell keeps a finish route that never climbs back into the storm.
+    for(let r=0;r<b.rows-1;r++){
+      let run=[];
+      for(let c=0;c<b.cols;c++){
+        run.push(c);
+        if(c===b.cols-1||!b.openRight[r][c]){assert.ok(run.some(x=>b.openDown[r][x]),`${arena.id}/${seed}: row ${r} run has no way down`);run=[];}
+      }
+    }
+    while(!b.complete&&b.step<api.PHYSICS_HZ*(b.battle.maxSeconds+10)) api.stepRace(b,b.step/api.PHYSICS_HZ);
+    assert.ok(b.complete,`${arena.id}/${seed}: battle timed out`);
+    assert.ok(finite(b));
+    const alive=b.racers.filter(r=>r.active);
+    if(b.resultReason==='last_standing') assert.deepEqual(alive,[b.winner]);
+    else assert.ok(b.winner.finished&&!b.winner.eliminated);
+    for(const r of b.racers) assert.ok(!(r.finished&&r.eliminated),'a racer cannot both finish and be knocked out');
+  }
+});
+
+test('battle drawing is side-effect free and shows the storm once it starts',()=>{
+  const calls=[];
+  const ctx=new Proxy({}, {get:(_,key)=>key==='createRadialGradient'||key==='createLinearGradient'
+    ?()=>({addColorStop(){}}):(...args)=>{if(key==='fillText')calls.push(args[0]);}});
+  const b=api.buildBattle(41,roster(5),'s','classic');
+  while(!b.complete&&b.step<api.PHYSICS_HZ*12) api.stepRace(b,b.step/api.PHYSICS_HZ);
+  const before=JSON.stringify(b,(k,v)=>v instanceof Map?[...v.keys()]:v);
+  api.drawBattle(ctx,b,{},b.step/api.PHYSICS_HZ,0);
+  assert.equal(JSON.stringify(b,(k,v)=>v instanceof Map?[...v.keys()]:v),before);
+  assert.ok(calls.some(text=>/STORM/.test(text)),'storm label or off-screen warning is drawn');
 });

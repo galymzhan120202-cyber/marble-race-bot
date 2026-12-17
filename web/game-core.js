@@ -319,7 +319,7 @@ function buildMazeLayout(cols, rows, rng, kind){
   return maze;
 }
 
-function buildRace(seed, roster, arenaSize, arenaKind="classic"){
+function buildRace(seed, roster, arenaSize, arenaKind="classic", battle=false){
   if(!MAZE_ARENAS.some(arena=>arena.id===arenaKind)) arenaKind="classic";
   const rng = makeRng(seed);
   const preset = ARENA_PRESETS[arenaSize] || ARENA_PRESETS.m;
@@ -333,6 +333,7 @@ function buildRace(seed, roster, arenaSize, arenaKind="classic"){
   const mazeRng = makeRng(Math.imul(seed,2654435761) >>> 0);
   const {openRight, openDown} = buildMazeLayout(cols, rows, mazeRng, arenaKind);
   const finishCol = mazeRng.int(cols);
+  if(battle) openDownhillRoutes(openRight, openDown, cols, rows, finishCol, makeRng((seed^0xb4771e)>>>0));
   const finishCell = [rows-1, finishCol];
   const distField = bfsDistanceField(openRight, openDown, cols, rows, finishCell);
   const candidates = [];
@@ -443,7 +444,8 @@ function updateRaceCamera(sim, focusY, worldH){
 
 function recordFinishCrossings(sim, active, previousY, radius, lineY){
   const centerLine=lineY-radius;
-  const crossings=active.filter(r=>r.y>=centerLine).map(r=>{
+  // A racer knocked out earlier in this step cannot still cross the line.
+  const crossings=active.filter(r=>r.active&&r.y>=centerLine).map(r=>{
     const start=previousY.get(r), travelled=r.y-start;
     const fraction=start>=centerLine?0:Math.max(0,Math.min(1,(centerLine-start)/travelled));
     return {r,fraction};
@@ -694,10 +696,12 @@ function stepRace(race, tSec){
       Math.min(race.rows-1, Math.max(0, Math.floor((rc.y-geo.topBorder)/geo.cell))),
       Math.min(race.cols-1, Math.max(0, Math.floor((rc.x-geo.borderW)/geo.cell))),
     ];
-    if ((rr!==rc.lastCell[0] || cc!==rc.lastCell[1]) && rc.y < geo.topBorder+race.rows*geo.cell){
+    const changedCell=(rr!==rc.lastCell[0] || cc!==rc.lastCell[1]) && rc.y < geo.topBorder+race.rows*geo.cell;
+    if (changedCell){
       rc.lastCell=[rr,cc];
       if (race.recomputeTarget(rc)) rc.recoveryUntil = Math.max(rc.recoveryUntil, step+JUNCTION_HESITATE_STEPS);
     }
+    if(race.battle && (changedCell || step%BATTLE_DECISION_STEPS===rc.idx%BATTLE_DECISION_STEPS)) battleRetarget(race,rc,tSec);
 
     const [tx,ty] = navigationTarget(race, rc);
     const dx=tx-rc.x, dy=ty-rc.y;
@@ -750,6 +754,7 @@ function stepRace(race, tSec){
           const tangential = -rc.vx*ny+rc.vy*nx;
           rc.angularVel += tangential*0.012;
           registerImpact(race,rc,tSec,px,py,nx,ny,Math.abs(vn),"wall");
+          if(race.battle && step<rc.flyingUntil && -vn>MAX_SPEED*BATTLE_WALL_KILL_SPEED) battleEliminate(race,rc,"impact");
         }
       }
     }
@@ -776,6 +781,7 @@ function stepRace(race, tSec){
         ra.angularVel -= impulse*0.01/ra.weight;
         rb.angularVel += impulse*0.01/rb.weight;
         registerImpact(race,ra,tSec,(ra.x+rb.x)/2,(ra.y+rb.y)/2,-nx,-ny,Math.abs(velAlongNormal),"racer",rb);
+        if(race.battle && impulse>15 && ra.active && rb.active) battleStrike(race,ra,rb,nx,ny,MAX_SPEED);
         if (impulse>1.5){
           const until = step+RECOVERY_STEPS;
           ra.recoveryUntil=Math.max(ra.recoveryUntil,until);
@@ -790,6 +796,7 @@ function stepRace(race, tSec){
     rc.angularVel *= 0.94;
   }
   recordFinishCrossings(race,active,previousY,geo.racerRadius,geo.topBorder+race.rows*geo.cell+geo.finishDepth*.45);
+  if(race.battle) battleAfterStep(race,tSec);
 
   // stuck / progress-stall recovery
   if (step % STUCK_CHECK_STEPS === 0){
@@ -1213,6 +1220,205 @@ function drawDrop(ctx, drop, offscreen, tSec, youIdx){
   }
   ctx.restore();
   drawSelectedRacerIndicator(ctx,drop,youIdx,stageW,viewportH,view.y,drop.racerRadius,view);
+}
+
+/* =========================================================================
+   Battle mode — the maze race plus weapon pickups, knockback throws and a
+   storm descending from the top. Ported from simulate_battle in race_sim.py:
+   an armed racer that bumps an unarmed one throws it; a thrown racer that
+   slams a wall while still flying is out; time in the storm without
+   shortening the escape route is fatal. First finisher or last racer
+   standing wins.
+   ========================================================================= */
+const BATTLE_MAX_SECONDS=40, BATTLE_SHRINK_START=.15, BATTLE_SHRINK_END=.85;
+const BATTLE_STORM_KILL_STEPS=Math.round(2.5*PHYSICS_HZ), BATTLE_STORM_MAX_STEPS=Math.round(8*PHYSICS_HZ);
+const BATTLE_FLYING_STEPS=Math.round(.5*PHYSICS_HZ), BATTLE_DECISION_STEPS=Math.round(.25*PHYSICS_HZ);
+// The wall-kill speed is tuned so ~17% of racers are knocked out, matching
+// the video pipeline (~16%); a thrown racer leaves at 2.4x cruising speed.
+const BATTLE_KNOCKBACK_SPEED=2.4, BATTLE_WALL_KILL_SPEED=1.9;
+
+// Every horizontal run of open cells gets a way down and the bottom row
+// joins the finish, so no cell's finish route climbs back into the storm.
+function openDownhillRoutes(openRight, openDown, cols, rows, finishCol, rng){
+  for(let r=0;r<rows-1;r++){
+    let run=[];
+    for(let c=0;c<cols;c++){
+      run.push(c);
+      if(c===cols-1 || !openRight[r][c]){
+        if(!run.some(x=>openDown[r][x])) openDown[r][run[rng.int(run.length)]]=true;
+        run=[];
+      }
+    }
+  }
+  for(let c=0;c<cols-1;c++) openRight[rows-1][c]=true;
+}
+function cellDistances(race, sources){
+  const {rows,cols,openRight,openDown}=race;
+  const dist=Array.from({length:rows},()=>new Array(cols).fill(null)), q=[];
+  for(const [r,c] of sources){ if(dist[r][c]===null){dist[r][c]=0;q.push([r,c]);} }
+  for(let qi=0;qi<q.length;qi++){
+    const [r,c]=q[qi];
+    for(const [nr,nc] of openNeighbors(r,c,openRight,openDown,cols,rows))
+      if(dist[nr][nc]===null){dist[nr][nc]=dist[r][c]+1;q.push([nr,nc]);}
+  }
+  return dist;
+}
+function buildBattle(seed, roster, arenaSize, arenaKind="classic"){
+  const race=buildRace(seed,roster,arenaSize,arenaKind,true);
+  const {geo,rows,cols}=race, rng=makeRng((seed^0x91e10d)>>>0);
+  const spawn=new Set(race.spawnCells.map(([r,c])=>r+","+c));
+  const candidates=[];
+  for(let r=1;r<rows-1;r++) for(let c=0;c<cols;c++)
+    if(!spawn.has(r+","+c) && openNeighbors(r,c,race.openRight,race.openDown,cols,rows).length>=2) candidates.push([r,c]);
+  for(let i=candidates.length-1;i>0;i--){const j=rng.int(i+1);[candidates[i],candidates[j]]=[candidates[j],candidates[i]];}
+  const want=Math.max(2,Math.floor(roster.length/2)), minSep=Math.max(2,Math.floor((cols+rows)/6)), chosen=[];
+  for(const cell of candidates){
+    if(chosen.every(([r,c])=>Math.abs(r-cell[0])+Math.abs(c-cell[1])>=minSep)) chosen.push(cell);
+    if(chosen.length>=want) break;
+  }
+  race.battle={
+    maxSeconds:BATTLE_MAX_SECONDS, startY:geo.topBorder, endY:geo.topBorder+(rows-2)*geo.cell,
+    pickups:chosen.map(([r,c])=>{const [x,y]=geo.cellCenter(r,c);return {r,c,x,y,taken:false,field:cellDistances(race,[[r,c]])};}),
+    escape:new Map(), eliminations:[],
+  };
+  for(const rc of race.racers) Object.assign(rc,{armed:false,eliminated:false,flyingUntil:0,stormTotal:0,stormStall:0,stormBest:null,stormClock:0});
+  return race;
+}
+function battleStormY(race,tSec){
+  const b=race.battle, start=b.maxSeconds*BATTLE_SHRINK_START, end=b.maxSeconds*BATTLE_SHRINK_END;
+  return b.startY+(b.endY-b.startY)*motionClamp((tSec-start)/(end-start),0,1);
+}
+function battleEscapeField(race,stormY){
+  const {geo,rows,cols}=race;
+  const first=motionClamp(Math.ceil((stormY+geo.racerRadius-geo.topBorder)/geo.cell),0,rows-1);
+  if(!race.battle.escape.has(first)){
+    const sources=[];for(let r=first;r<rows;r++)for(let c=0;c<cols;c++)sources.push([r,c]);
+    race.battle.escape.set(first,cellDistances(race,sources));
+  }
+  return race.battle.escape.get(first);
+}
+function battleStepToward(race,rc,field){
+  const [r,c]=rc.lastCell, options=openNeighbors(r,c,race.openRight,race.openDown,race.cols,race.rows);
+  if(!options.length||field[r][c]===0) return null;
+  const score=([nr,nc])=>(field[nr][nc]??1e9)*1000+race.distField[nr][nc];
+  const best=options.reduce((a,b)=>score(b)<score(a)?b:a);
+  return race.geo.cellCenter(...best);
+}
+function battleRetarget(race,rc,tSec){
+  const {geo}=race, stormY=battleStormY(race,tSec);
+  let target=null;
+  // Survival first, then items, then fights; otherwise race for the finish.
+  if(rc.y<stormY+geo.cell && stormY>race.battle.startY){
+    target=battleStepToward(race,rc,battleEscapeField(race,stormY));
+  }
+  if(!target && !rc.armed){
+    const pickup=race.battle.pickups.filter(p=>!p.taken&&p.y>stormY+geo.racerRadius)
+      .map(p=>({p,d:Math.hypot(p.x-rc.x,p.y-rc.y)})).filter(e=>e.d<geo.cell*6).sort((a,b)=>a.d-b.d)[0];
+    if(pickup) target=battleStepToward(race,rc,pickup.p.field);
+    if(!target){
+      const threat=race.racers.filter(o=>o!==rc&&o.active&&o.armed).map(o=>({o,d:Math.hypot(o.x-rc.x,o.y-rc.y)}))
+        .filter(e=>e.d<geo.cell*4).sort((a,b)=>a.d-b.d)[0];
+      if(threat){
+        const options=openNeighbors(...rc.lastCell,race.openRight,race.openDown,race.cols,race.rows);
+        const away=options.map(cell=>geo.cellCenter(...cell)).sort((a,b)=>
+          Math.hypot(b[0]-threat.o.x,b[1]-threat.o.y)-Math.hypot(a[0]-threat.o.x,a[1]-threat.o.y))[0];
+        if(away) target=away;
+      }
+    }
+  } else if(!target && rc.armed){
+    const prey=race.racers.filter(o=>o!==rc&&o.active).map(o=>({o,d:Math.hypot(o.x-rc.x,o.y-rc.y)}))
+      .filter(e=>e.d<geo.cell*6).sort((a,b)=>a.d-b.d)[0];
+    if(prey) target=battleStepToward(race,rc,cellDistances(race,[prey.o.lastCell]));
+  }
+  if(target){rc.target=target;rc.battleTarget=true;}
+  else if(rc.battleTarget){rc.battleTarget=false;race.recomputeTarget(rc);}
+}
+function battleThrow(race,victim,dx,dy,maxSpeed){
+  victim.vx+=dx*maxSpeed*BATTLE_KNOCKBACK_SPEED; victim.vy+=dy*maxSpeed*BATTLE_KNOCKBACK_SPEED;
+  victim.flyingUntil=race.step+BATTLE_FLYING_STEPS; victim.recoveryUntil=race.step+RECOVERY_STEPS;
+}
+function battleStrike(race,ra,rb,nx,ny,maxSpeed){
+  // (nx, ny) points from ra to rb.
+  if(ra.armed&&!rb.armed){ra.armed=false;battleThrow(race,rb,nx,ny,maxSpeed);}
+  else if(rb.armed&&!ra.armed){rb.armed=false;battleThrow(race,ra,-nx,-ny,maxSpeed);}
+  else if(ra.armed&&rb.armed){ra.armed=rb.armed=false;battleThrow(race,rb,nx,ny,maxSpeed);battleThrow(race,ra,-nx,-ny,maxSpeed);}
+}
+function battleEliminate(race,rc,reason){
+  if(!rc.active||rc.finished) return;
+  // Once only one racer is left the result is settled.
+  if(!race.finishedCount && race.racers.filter(r=>r.active).length<=1) return;
+  rc.active=false; rc.eliminated=true; rc.eliminationReason=reason; rc.eliminatedStep=race.step;
+  race.battle.eliminations.push(rc.idx);
+  registerImpact(race,rc,race.step*DT,rc.x,rc.y,0,-1,motionSpeedReference(race),"ko");
+}
+function battleAfterStep(race,tSec){
+  const {geo}=race, stormY=battleStormY(race,tSec);
+  for(const rc of race.racers){
+    if(!rc.active) continue;
+    if(!rc.armed){
+      const pickup=race.battle.pickups.find(p=>!p.taken&&Math.hypot(p.x-rc.x,p.y-rc.y)<geo.racerRadius*1.3);
+      if(pickup){pickup.taken=true;rc.armed=true;}
+    }
+    if(rc.y<stormY){
+      rc.stormTotal++;
+      const [r,c]=rc.lastCell, escape=battleEscapeField(race,stormY)[r][c];
+      if(escape!==null&&(rc.stormBest===null||escape<rc.stormBest)){rc.stormBest=escape;rc.stormStall=0;}
+      else rc.stormStall++;
+      rc.stormClock=Math.max(rc.stormStall,rc.stormTotal-(BATTLE_STORM_MAX_STEPS-BATTLE_STORM_KILL_STEPS));
+      if(rc.stormClock>=BATTLE_STORM_KILL_STEPS) battleEliminate(race,rc,"storm");
+    } else {rc.stormTotal=rc.stormStall=rc.stormClock=0;rc.stormBest=null;}
+  }
+  const alive=race.racers.filter(r=>r.active);
+  if(!race.complete && !race.finishedCount && alive.length===1){
+    race.winner=alive[0]; race.winner.finishStep=race.step; race.complete=true; race.resultReason="last_standing";
+  }
+}
+function drawBattleStar(ctx,x,y,r,color){
+  ctx.save();ctx.beginPath();
+  for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,rad=i%2?r*.45:r;ctx.lineTo(x+Math.cos(a)*rad,y+Math.sin(a)*rad);}
+  ctx.closePath();ctx.fillStyle=color;ctx.fill();ctx.lineWidth=Math.max(1.5,r*.18);ctx.strokeStyle="#3a2208";ctx.stroke();ctx.restore();
+}
+function drawBattle(ctx, race, offscreen, tSec, youIdx){
+  const {geo}=race, viewportH=race.viewportH||geo.imgH, view=beginTrackFrame(ctx,race,offscreen);
+  const stormY=battleStormY(race,tSec), stormOn=stormY>race.battle.startY+1;
+  if(stormOn){
+    ctx.save();
+    ctx.fillStyle="rgba(214,48,62,.26)";ctx.fillRect(geo.borderW,geo.topBorder,geo.w-2*geo.borderW,stormY-geo.topBorder);
+    ctx.strokeStyle="#ff6b6b";ctx.lineWidth=geo.wallThickness*.4;ctx.setLineDash([geo.cell*.18,geo.cell*.12]);
+    ctx.beginPath();ctx.moveTo(geo.borderW,stormY);ctx.lineTo(geo.w-geo.borderW,stormY);ctx.stroke();
+    ctx.fillStyle="#ffe3df";ctx.font=`700 ${Math.round(geo.cell*.17)}px system-ui,sans-serif`;ctx.textAlign="left";ctx.textBaseline="bottom";
+    ctx.fillText("STORM · FIND A WAY DOWN",geo.borderW+geo.cell*.15,stormY-geo.cell*.08);
+    ctx.restore();
+  }
+  for(const p of race.battle.pickups){
+    if(p.taken||!trackVisible(p.x,p.y,view,geo.cell)) continue;
+    const bob=race.reducedMotion?0:Math.sin(tSec*3+p.r)*geo.cell*.04;
+    drawBattleStar(ctx,p.x,p.y+bob,geo.racerRadius*.62,"#ffb547");
+  }
+  drawTrails(ctx,race,geo.racerRadius,youIdx,view);
+  drawImpacts(ctx,race,geo.racerRadius,tSec,view);
+  for(const rc of race.racers){
+    if(!rc.active&&!rc.finished) continue;
+    drawTrackRacer(ctx,race,rc,geo.racerRadius,youIdx,tSec,view);
+    const pose=renderPose(race,rc);
+    if(rc.armed) drawBattleStar(ctx,pose.x+geo.racerRadius*.9,pose.y-geo.racerRadius*.9,geo.racerRadius*.34,"#ffb547");
+    if(rc.stormClock>0){
+      ctx.save();ctx.strokeStyle="#ff5a64";ctx.lineWidth=Math.max(2,geo.racerRadius*.14);ctx.beginPath();
+      ctx.arc(pose.x,pose.y,geo.racerRadius*1.45,-Math.PI/2,-Math.PI/2+Math.PI*2*Math.min(1,rc.stormClock/BATTLE_STORM_KILL_STEPS));
+      ctx.stroke();ctx.restore();
+    }
+  }
+  ctx.restore();
+  if(stormOn&&stormY<view.y){
+    // The storm can sit far above the camera; keep its threat on screen.
+    const band=Math.max(26,viewportH*.05), g=ctx.createLinearGradient(0,0,0,band);
+    g.addColorStop(0,"rgba(214,48,62,.7)");g.addColorStop(1,"rgba(214,48,62,0)");
+    ctx.fillStyle=g;ctx.fillRect(0,0,geo.w,band);
+    const rowsAbove=Math.max(1,Math.round((view.y-stormY)/geo.cell));
+    ctx.fillStyle="#fff1ee";ctx.font=`700 ${Math.max(13,geo.w*.02)}px system-ui,sans-serif`;ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillText(`▲ STORM ${rowsAbove} ROW${rowsAbove===1?"":"S"} ABOVE`,geo.w/2,band*.42);
+  }
+  drawSelectedRacerIndicator(ctx,race,youIdx,geo.w,viewportH,view.y,geo.racerRadius,view);
 }
 
 /* =========================================================================

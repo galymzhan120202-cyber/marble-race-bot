@@ -82,3 +82,24 @@ test('progress sanitizes saved counts and retains history replay protection',()=
   assert.equal(session.progress(restored,{...entry,won:true}).races,2);
   assert.deepEqual(session.progress({races:Infinity,wins:4}),{races:0,wins:0,history:[],countedRuns:[]});
 });
+
+test('a tournament is a 16-racer bracket: four heats, two semi-finals, one final',()=>{
+  const t=session.makeTournament({...config,arenaSize:'s'});
+  assert.equal(new Set(t.rosters[0].flat()).size,16);
+  const played=[];
+  for(let next;(next=session.nextTournamentHeat(t));){
+    const heat=session.tournamentHeat(t,next.round,next.heat);
+    assert.ok(session.encode(heat),'every heat is a valid, shareable race');
+    assert.equal(heat.spectator,!heat.roster.includes(config.youIdx));
+    assert.equal(heat.finishTarget,next.round<2?2:1);
+    played.push(next.round);
+    // Deterministic stand-in results: the first listed racers advance.
+    assert.equal(session.recordTournamentHeat(t,next.round,next.heat,heat.roster.slice(0,heat.finishTarget)),true);
+    assert.equal(session.recordTournamentHeat(t,next.round,next.heat,heat.roster.slice(0,heat.finishTarget)),false,'a heat is recorded once');
+  }
+  assert.deepEqual(played,[0,0,0,0,1,1,2]);
+  assert.deepEqual(t.rosters[1].flat(),t.results[0].flat());
+  assert.deepEqual(t.rosters[2][0],t.results[1].flat());
+  assert.equal(session.tournamentChampion(t),t.rosters[2][0][0]);
+  assert.deepEqual(session.makeTournament({...config,arenaSize:'s'}).rosters[0],t.rosters[0],'same seed, same bracket');
+});
